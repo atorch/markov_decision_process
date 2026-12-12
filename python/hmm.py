@@ -17,9 +17,6 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-# Floor for probabilities and densities before taking logs or dividing
-TINY = 1e-300
-
 
 @dataclass
 class GaussianHMM:
@@ -98,14 +95,17 @@ class GaussianHMM:
         # One step of the forward algorithm (van Handel algorithm 3.2): predict, then condition on the new returns
         # Vectorized: belief has shape (..., K) and log_returns has shape (..., N)
         # Returns the new belief Pr(X_{k+1} | Y_1, ..., Y_{k+1}) and the predictive density Pr(Y_{k+1} | Y_1, ..., Y_k)
+        # Work in logs, and shift by the largest log(predicted probability x density) before exponentiating, so that
+        # tiny densities can't underflow. Shifting by the largest density alone isn't enough: if it belongs to a regime
+        # that can't happen (predicted probability zero), every other regime could underflow to zero
         predicted = self.predict(belief)
-        log_dens = self.log_densities(log_returns)
-        shift = np.max(log_dens, axis=-1, keepdims=True)  # Avoid underflow when every density is tiny
-        unnormalized = predicted * np.exp(log_dens - shift)
-        normalizer = np.sum(unnormalized, axis=-1, keepdims=True)
-        predictive_log_density = np.log(np.maximum(normalizer[..., 0], TINY)) + shift[..., 0]
+        with np.errstate(divide="ignore"):
+            log_joint = np.log(predicted) + self.log_densities(log_returns)
+        shift = np.max(log_joint, axis=-1, keepdims=True)
+        unnormalized = np.exp(log_joint - shift)
+        normalizer = np.sum(unnormalized, axis=-1, keepdims=True)  # At least 1: the largest term is exp(0)
 
-        return unnormalized / np.maximum(normalizer, TINY), predictive_log_density
+        return unnormalized / normalizer, np.log(normalizer[..., 0]) + shift[..., 0]
 
     def simulate(self, n_periods, rng, initial_regime=None):
         # Returns (regimes, log_returns) with shapes (n_periods,) and (n_periods, N)
@@ -151,15 +151,22 @@ def forward_backward(hmm, log_returns):
     P = hmm.transition_matrix
 
     log_dens = hmm.log_densities(y)  # (T, K)
-    shift = np.max(log_dens, axis=1, keepdims=True)
-    upsilon = np.exp(log_dens - shift)  # Rescaled densities: the rescaling cancels in the normalized quantities
 
-    filtered = np.zeros((T, K))
-    scale = np.zeros(T)
-    unnormalized = hmm.initial_distribution * upsilon[0]
+    # Forward pass with rescaled densities upsilon: at each step, the densities are divided by the largest density
+    # among the regimes that are reachable at that step (predicted probability > 0), and the rescaling cancels in the
+    # normalized quantities. A regime that isn't reachable gets a rescaled density of zero, so it can't make the
+    # reachable regimes underflow, and it drops out of the backward pass too (it has probability zero given Y_1, ..., Y_k,
+    # so it can't be reached from any regime that the backward pass gives weight to)
+    filtered, upsilon = np.zeros((T, K)), np.zeros((T, K))
+    scale, shift = np.zeros(T), np.zeros(T)
+    predicted = hmm.initial_distribution
     for k in range(T):
         if k > 0:
-            unnormalized = (filtered[k - 1] @ P) * upsilon[k]
+            predicted = filtered[k - 1] @ P
+        reachable = predicted > 0
+        shift[k] = np.max(log_dens[k, reachable])
+        upsilon[k] = np.where(reachable, np.exp(np.minimum(log_dens[k] - shift[k], 0.0)), 0.0)
+        unnormalized = predicted * upsilon[k]
         scale[k] = unnormalized.sum()
         filtered[k] = unnormalized / scale[k]
 
@@ -175,8 +182,12 @@ def forward_backward(hmm, log_returns):
         "filtered": filtered,
         "smoothed": smoothed,
         "pairwise": pairwise,
-        "predictive_log_density": np.log(scale) + shift[:, 0],
+        "predictive_log_density": np.log(scale) + shift,
     }
+
+
+def log_likelihood(hmm, log_returns):
+    return forward_backward(hmm, log_returns)["predictive_log_density"].sum()
 
 
 def em_step(hmm, log_returns):
@@ -241,6 +252,9 @@ def fit_gaussian_hmm(log_returns, n_regimes, rng, n_random_starts=5, max_iter=20
             loglik_path.append(loglik)
             if len(loglik_path) > 1 and abs(loglik_path[-1] - loglik_path[-2]) < tol * abs(loglik_path[-1]):
                 break
+        # em_step returns the log likelihood of the HMM it was given, so score the final update too: that's the model
+        # we return, and the one the random starts are compared on
+        loglik_path.append(log_likelihood(hmm, log_returns))
         hmm.loglik_path = loglik_path
         if best is None or loglik_path[-1] > best.loglik_path[-1]:
             best = hmm

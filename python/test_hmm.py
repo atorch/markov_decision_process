@@ -3,7 +3,7 @@ import itertools
 import numpy as np
 import pytest
 
-from hmm import GaussianHMM, fit_gaussian_hmm, forward_backward, stationary_distribution
+from hmm import GaussianHMM, fit_gaussian_hmm, forward_backward, log_likelihood, stationary_distribution
 
 
 def two_asset_hmm():
@@ -67,6 +67,37 @@ def test_sequential_update_matches_forward_pass():
         np.testing.assert_allclose(log_density, fb["predictive_log_density"][k], rtol=1e-10)
 
 
+def unreachable_regime_hmm():
+
+    # Regime 1 can never happen: the chain starts in regime 0 and stays there. An observation of 1 is extremely
+    # unlikely in regime 0 (100 standard deviations from the mean) but likely in regime 1, so the largest density
+    # belongs to a regime with probability zero
+    return GaussianHMM(np.eye(2), means=[[0.0], [1.0]], covariances=[[[0.01**2]], [[0.01**2]]], initial_distribution=[1.0, 0.0])
+
+
+def regime_0_log_density(y):
+    return -0.5 * (y / 0.01) ** 2 - np.log(0.01) - 0.5 * np.log(2 * np.pi)
+
+
+def test_update_with_an_unreachable_regime():
+
+    hmm = unreachable_regime_hmm()
+    belief, log_density = hmm.update(np.array([1.0, 0.0]), np.array([1.0]))
+    np.testing.assert_array_equal(belief, [1.0, 0.0])
+    np.testing.assert_allclose(log_density, regime_0_log_density(1.0))
+
+
+def test_forward_backward_with_an_unreachable_regime():
+
+    hmm = unreachable_regime_hmm()
+    y = np.array([[1.0], [0.02], [1.0]])
+    fb = forward_backward(hmm, y)
+    for key in ["filtered", "smoothed"]:
+        np.testing.assert_array_equal(fb[key], np.tile([1.0, 0.0], (3, 1)), err_msg=key)
+    np.testing.assert_allclose(fb["predictive_log_density"], regime_0_log_density(y[:, 0]))
+    np.testing.assert_array_equal(fb["pairwise"], np.tile([[1.0, 0.0], [0.0, 0.0]], (2, 1, 1)))
+
+
 def test_riskless_asset_is_ignored_by_the_filter():
 
     # A bank account with a fixed interest rate says nothing about the regime: the filter should give the same
@@ -99,8 +130,9 @@ def test_em_recovers_simulated_parameters(seed):
     _, y = hmm.simulate(20_000, np.random.default_rng(seed))
     fit = fit_gaussian_hmm(y, n_regimes=2, rng=np.random.default_rng(seed + 1), n_random_starts=3)
 
-    # The log likelihood never decreases during EM
+    # The log likelihood never decreases during EM, and the last entry is the log likelihood of the returned fit
     assert np.all(np.diff(fit.loglik_path) > -1e-6)
+    np.testing.assert_allclose(fit.loglik_path[-1], log_likelihood(fit, y))
 
     np.testing.assert_allclose(fit.transition_matrix, hmm.transition_matrix, atol=0.02)
     np.testing.assert_allclose(fit.means, hmm.means, atol=0.01)

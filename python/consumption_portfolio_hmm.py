@@ -52,7 +52,7 @@ from consumption_savings import (
     remaining_lifetime_discount_sum,
     shade_retirement,
 )
-from hmm import GaussianHMM
+from hmm import GaussianHMM, stationary_distribution
 
 # Coefficient of relative risk aversion. consumption_savings.py uses log utility (gamma = 1), but a log utility agent
 # is a very aggressive investor: with these return parameters they'd hold 100% equities in calm times no matter what,
@@ -145,7 +145,7 @@ def iid_version(market):
     # A single regime with the same (long run) mean and covariance of log returns as the regime-switching market,
     # for comparison: what changes when the agent believes returns are i.i.d.?
     hmm = market.hmm
-    weights = hmm.initial_distribution  # The stationary distribution
+    weights = stationary_distribution(hmm.transition_matrix)  # Not initial_distribution, which needn't be stationary
     mean = weights @ hmm.means
     deviations = hmm.means - mean
     covariance = np.einsum("k,kij->ij", weights, hmm.covariances) + np.einsum("k,ki,kj->ij", weights, deviations, deviations)

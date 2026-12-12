@@ -10,7 +10,7 @@ from consumption_portfolio_hmm import (
     interpolate,
     iid_version,
 )
-from hmm import GaussianHMM
+from hmm import GaussianHMM, stationary_distribution
 
 
 def test_interpolate_is_exact_for_multilinear_functions():
@@ -93,10 +93,16 @@ def test_iid_version_matches_long_run_moments():
 
     market = bank_and_equity_market()
     iid = iid_version(market)
-    weights = market.hmm.initial_distribution
     rng = np.random.default_rng(0)
-    regimes = rng.choice(2, p=weights, size=400_000)
+    regimes = rng.choice(2, p=stationary_distribution(market.hmm.transition_matrix), size=400_000)
     draws = market.hmm.simulate_log_returns(regimes, rng)
 
     np.testing.assert_allclose(iid.hmm.means[0], draws.mean(axis=0), atol=0.002)
     np.testing.assert_allclose(iid.hmm.covariances[0], np.cov(draws, rowvar=False), atol=0.002)
+
+    # The long run moments don't depend on where the chain starts
+    hmm = market.hmm
+    started_in_turbulent = GaussianHMM(hmm.transition_matrix, hmm.means, hmm.covariances, initial_distribution=[0.0, 1.0])
+    iid_started_in_turbulent = iid_version(Market(market.name, market.asset_names, started_in_turbulent))
+    np.testing.assert_allclose(iid_started_in_turbulent.hmm.means, iid.hmm.means)
+    np.testing.assert_allclose(iid_started_in_turbulent.hmm.covariances, iid.hmm.covariances)
