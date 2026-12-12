@@ -153,7 +153,7 @@ def iid_version(market):
     # A single regime with the same (long run) mean and covariance of log returns as the regime-switching market,
     # for comparison: what changes when the agent believes returns are i.i.d.?
     hmm = market.hmm
-    weights = hmm.initial_distribution  # The stationary distribution
+    weights = stationary_distribution(hmm.transition_matrix)  # Not initial_distribution, which needn't be stationary
     mean = weights @ hmm.means
     deviations = hmm.means - mean
     covariance = np.einsum("k,kij->ij", weights, hmm.covariances) + np.einsum("k,ki,kj->ij", weights, deviations, deviations)
