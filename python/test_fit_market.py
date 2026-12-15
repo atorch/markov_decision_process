@@ -18,7 +18,7 @@ from fit_market import (
     sample,
 )
 from hmm import GaussianHMM
-from market_data import load_monthly_returns
+from market_data import EQUITY_EXCESS, load_monthly_returns
 
 
 def test_n_parameters():
@@ -89,8 +89,8 @@ def test_fitted_markets_file_matches_a_refit():
 @pytest.mark.parametrize("name", [STOCKS_AND_BONDS_SINCE_1962, STOCKS_SINCE_1926])
 def test_fitted_annual_hmms_are_plausible(name):
 
-    # Calm years have higher mean equity returns and lower volatility than turbulent years, regimes are persistent
-    # (more likely to continue than to start), and the annual HMM is less persistent than 12 months of the monthly one
+    # Calm years have higher mean equity returns and lower volatility than turbulent years, and regimes are persistent
+    # (a turbulent period is more likely to continue than to start)
     spec = load_fitted_markets()[name]
     monthly, annual = hmm_from_dict(spec["monthly"]), hmm_from_dict(spec["annual"])
     equities = spec["assets"].index("equities")
@@ -117,7 +117,7 @@ def test_load_fitted_market():
         np.testing.assert_allclose(market.hmm.transition_matrix, annual.transition_matrix)
         assert market.hmm.regime_names == ("calm", "turbulent")
         # Equities pay the real T-bill rate plus their excess return, with the fitted volatility
-        np.testing.assert_allclose(market.hmm.means[:, 1], rate + annual.means[:, STOCKS_AND_BONDS.index("equity_excess")])
+        np.testing.assert_allclose(market.hmm.means[:, 1], rate + annual.means[:, STOCKS_AND_BONDS.index(EQUITY_EXCESS)])
         np.testing.assert_allclose(market.hmm.covariances[:, 1, 1], annual.covariances[:, 1, 1])
 
     # The bank is riskless and pays the real T-bill rate in every regime; bonds pay it plus their excess return

@@ -383,8 +383,8 @@ The annual HMMs, against the made-up one (log returns; fitted equity and bond re
 | bank (real T-bill rate) | 1% | 0.6% | 0.3% |
 
 * **Regimes are much less persistent than the made-up ones, at an annual frequency.** Monthly calm spells last about 19 months on average,
-  and turbulent spells about 10 months, so a year often contains both. Knowing that this year is turbulent raises the probability
-  that next year is turbulent from 0.26 to 0.55 (made up: from 0.10 to 0.75).
+  and turbulent spells about 10 months, so a year often contains both. Next year is turbulent with probability 0.55 after a
+  turbulent year and 0.26 after a calm one (made up: 0.75 and 0.10), so this year's regime says much less about next year's.
 * **The equity returns in each regime are close to the made-up guesses**, but turbulent years are less volatile (20% rather than 28%),
   unless the sample includes the Great Depression, which makes the turbulent regime much worse (-13% a year, 29% volatility), rarer and shorter.
 * **Bonds pay more in turbulent years** (a flight to quality in mean returns), but **the stock-bond correlation is positive in both regimes**,
