@@ -2,5 +2,7 @@ tags
 *~
 *png
 *csv
+# The committed snapshot of market data (see python/market_data.py)
+!python/data/*.csv
 .venv/
 __pycache__/
