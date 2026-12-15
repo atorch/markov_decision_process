@@ -99,7 +99,9 @@ def download_monthly_data():
 
 def save_snapshot(df, path=SNAPSHOT_PATH):
 
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    directory = os.path.dirname(path)
+    if directory:  # A bare filename goes in the current directory
+        os.makedirs(directory, exist_ok=True)
     df.to_csv(path, float_format="%.6g")
 
 

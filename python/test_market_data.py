@@ -13,6 +13,7 @@ from market_data import (
     load_snapshot,
     par_bond_return,
     parse_ken_french_factors,
+    save_snapshot,
 )
 
 
@@ -91,6 +92,21 @@ def test_annual_log_returns_only_keeps_full_years():
     annual = annual_log_returns(monthly)
     assert list(annual.index) == [2001]
     np.testing.assert_allclose(annual.loc[2001], [sum(range(6, 18)), 12.0])
+
+
+@pytest.mark.parametrize("path", ["monthly_returns.csv", "new_directory/monthly_returns.csv"])
+def test_save_and_load_snapshot(tmp_path, monkeypatch, path):
+
+    # Saving works with a bare filename (in the current directory) or a directory that doesn't exist yet, and loading
+    # gives back the same monthly data (6 significant digits are enough for returns in percent with 2 decimals)
+    monkeypatch.chdir(tmp_path)
+    months = pd.period_range("1962-01", periods=3, freq="M", name="month")
+    df = pd.DataFrame(
+        {"market_return": [-0.0363, 0.0201, -0.0048], "bill_return": [0.0024, 0.002, 0.002], "ten_year_yield": [np.nan, 0.04, 0.0386], "cpi": [30.0, 30.1, 30.1]},
+        index=months,
+    )
+    save_snapshot(df, path)
+    pd.testing.assert_frame_equal(load_snapshot(path), df, check_names=False)
 
 
 def test_snapshot():
