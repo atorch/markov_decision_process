@@ -13,6 +13,7 @@ and S(i) is regime i's covariance matrix of log returns. With a single asset thi
 Notation: P[i, j] = Pr(X_{k+1} = j | X_k = i), and a belief is a probability vector over the K regimes.
 """
 
+import itertools
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -190,10 +191,21 @@ def log_likelihood(hmm, log_returns):
     return forward_backward(hmm, log_returns)["predictive_log_density"].sum()
 
 
-def em_step(hmm, log_returns):
+def em_step(hmm, log_returns, initial="stationary"):
 
     # One iteration of Baum-Welch (EM, van Handel algorithm 6.1) for a single series of log returns
     # Returns the updated HMM and the log likelihood of the data under the _input_ HMM
+    #
+    # initial: how to update the initial distribution (the regime probabilities of the first observation).
+    #   "stationary" (the default): the stationary distribution of the updated transition matrix, i.e. the regime chain
+    #     has been running for a long time before the first observation. Baum-Welch's own update is the smoothed
+    #     probability of the first observation, which rests on a single observation: for a single series it collapses
+    #     to a point mass, and EM can then spend a regime on the first few years of data alone (a regime that the chain
+    #     starts in and never returns to). This is the fix in https://github.com/atorch/finance_playground/pull/2.
+    #     It isn't an exact M-step, so the log likelihood isn't guaranteed to increase at every iteration, but the
+    #     initial distribution only affects the first observation.
+    #   "em": the Baum-Welch update, for panels of many independent sequences
+    assert initial in ("stationary", "em")
     y = np.atleast_2d(np.asarray(log_returns, dtype=float))
     fb = forward_backward(hmm, y)
     smoothed, pairwise = fb["smoothed"], fb["pairwise"]
@@ -208,7 +220,7 @@ def em_step(hmm, log_returns):
         transition_matrix=transition_matrix / transition_matrix.sum(axis=1, keepdims=True),
         means=means,
         covariances=covariances,
-        initial_distribution=smoothed[0],
+        initial_distribution=None if initial == "stationary" else smoothed[0],  # None: the stationary distribution
         regime_names=hmm.regime_names,
     )
 
@@ -233,22 +245,25 @@ def random_initial_hmm(n_regimes, log_returns, rng, diag_min=0.9, diag_max=0.999
     means = quantiles + rng.normal(scale=0.1 * y.std(axis=0), size=(K, N))
     covariances = np.cov(y, rowvar=False).reshape(N, N)[np.newaxis] * rng.uniform(0.5, 1.5, size=(K, 1, 1))
 
-    initial_distribution = rng.uniform(size=K)
+    # The initial distribution is the stationary distribution of the random transition matrix (GaussianHMM's default)
+    return GaussianHMM(transition_matrix, means, covariances)
 
-    return GaussianHMM(transition_matrix, means, covariances, initial_distribution / initial_distribution.sum())
 
+def fit_gaussian_hmm(
+    log_returns, n_regimes, rng, n_random_starts=5, max_iter=200, tol=1e-6, initial="stationary", initial_hmms=()
+):
 
-def fit_gaussian_hmm(log_returns, n_regimes, rng, n_random_starts=5, max_iter=200, tol=1e-6):
-
-    # Fit a Gaussian HMM by EM from several random starting points, and return the fit with the highest log likelihood
-    # (the R code's fit_gaussian_hmm). Regimes are relabeled in order of increasing volatility of the last asset
-    # (EM only identifies regimes up to a relabeling)
+    # Fit a Gaussian HMM by EM from several starting points, and return the fit with the highest log likelihood
+    # (the R code's fit_gaussian_hmm). The starting points are initial_hmms (if any), then n_random_starts random ones.
+    # Regimes are relabeled in order of increasing volatility of the last asset (EM only identifies regimes up to a
+    # relabeling). See em_step for initial
     best = None
-    for _ in range(n_random_starts):
-        hmm = random_initial_hmm(n_regimes, log_returns, rng)
+    random_starts = (random_initial_hmm(n_regimes, log_returns, rng) for _ in range(n_random_starts))
+    for hmm in itertools.chain(initial_hmms, random_starts):
+        assert hmm.n_regimes == n_regimes
         loglik_path = []
         for _ in range(max_iter):
-            hmm, loglik = em_step(hmm, log_returns)
+            hmm, loglik = em_step(hmm, log_returns, initial)
             loglik_path.append(loglik)
             if len(loglik_path) > 1 and abs(loglik_path[-1] - loglik_path[-2]) < tol * abs(loglik_path[-1]):
                 break
@@ -258,6 +273,7 @@ def fit_gaussian_hmm(log_returns, n_regimes, rng, n_random_starts=5, max_iter=20
         hmm.loglik_path = loglik_path
         if best is None or loglik_path[-1] > best.loglik_path[-1]:
             best = hmm
+    assert best is not None, "No starting points: pass initial_hmms, or n_random_starts > 0"
 
     return relabel_regimes_by_volatility(best, rename=True)
 

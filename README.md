@@ -12,6 +12,8 @@ uv run python cake_eating.py
 uv run python consumption_savings.py
 uv run python consumption_portfolio_hmm.py
 uv run python consumption_portfolio_unemployment.py
+uv run python fit_market.py
+uv run python consumption_portfolio_fitted.py
 uv run python windy_gridworld.py
 ```
 
@@ -331,10 +333,147 @@ no-risk median). Retirees are the same in every scenario: once retired, employme
   (severe) on average, against 0.25 to 0.28 for the employed, and they hold far fewer equities (0.48 vs 0.74 in the
   severe scenario with the bank). When unemployment risk is independent of the regime, the unemployed hold only slightly fewer equities than the employed.
 
+## Fitting the HMM to US stock and bond returns
+
+So far the HMM's parameters were made up. [fit_market.py](python/fit_market.py) fits them to US data:
+
+```bash
+uv run python market_data.py                   # optional: re-download the data (the snapshot is committed)
+uv run python fit_market.py                    # about 3 minutes; writes data/fitted_markets.json
+uv run python consumption_portfolio_fitted.py  # about 9 minutes (`--markets bank`: about 3)
+```
+
+**Data** ([market_data.py](python/market_data.py), snapshot in [python/data/monthly_returns.csv](python/data/monthly_returns.csv)):
+
+| | source | months |
+|---|---|---|
+| equities (CRSP value-weighted, with dividends) and 1-month T-bills | [Ken French's data library](https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/data_library.html) | July 1926 onward |
+| 10-year Treasury yield, last trading day of the month | [FRED](https://fred.stlouisfed.org/series/DGS10) DGS10 | 1962 onward |
+| CPI | [FRED](https://fred.stlouisfed.org/series/CPIAUCNS) CPIAUCNS | 1913 onward |
+
+There's no free source of monthly Treasury returns, so bond returns are computed from yields: buy a 10-year par bond, and reprice it
+at next month's yield. Earlier monthly yields are either interpolated from annual data or for a different maturity (and FRED's monthly GS10
+from 1953 is an average over the month, which blurs its timing relative to equity returns), so **the joint stock and bond sample starts in 1962**.
+
+**Method.**
+
+1. Fit a 2-regime HMM to **monthly** log excess returns over T-bills (bonds, equities), Feb 1962 to Oct 2026: 777 months.
+2. **Convert it to an annual HMM**, since the lifecycle model makes one decision a year: simulate 50,000 years of monthly returns
+   from the fitted HMM, add up each year's 12 monthly log returns, and fit a 2-regime HMM to the simulated annual returns.
+   (An HMM fit directly to the 63 calendar years of data barely has any information about how persistent the regimes are.)
+3. The bank account pays the **average real T-bill rate** over the same months (0.6% a year) in every regime, without risk.
+   Equities and bonds pay that rate plus their excess returns, so the bank market and the bonds market share one HMM, with the same regimes.
+
+As a robustness check, an HMM fit to equities alone from July 1926 includes the Great Depression (used with the bank only, since
+there are no bond returns that early).
+
+![History](python/plots/market_hmm_history.png)
+
+The annual HMMs, against the made-up one (log returns; fitted equity and bond returns are the real T-bill rate plus the excess return):
+
+| | made up | fitted since 1962 | fitted since 1926, stocks only |
+|---|---|---|---|
+| Pr(calm next year \| calm), Pr(turbulent next year \| turbulent) | 0.90, 0.75 | 0.74, 0.55 | 0.85, 0.45 |
+| long run share of turbulent years | 29% | 37% | 21% |
+| equities, calm: mean log return, volatility | 9%, 13% | 11.4%, 12% | 12.3%, 13% |
+| equities, turbulent: mean log return, volatility | -2%, 28% | -2.3%, 20% | -13.3%, 29% |
+| bonds, calm: mean log return, volatility | 2%, 6% | 0.7%, 6% | |
+| bonds, turbulent: mean log return, volatility | 3%, 8% | 3.8%, 10% | |
+| stock-bond correlation, calm / turbulent | 0.2 / -0.4 | 0.14 / 0.08 | |
+| bank (real T-bill rate) | 1% | 0.6% | 0.3% |
+
+* **Regimes are much less persistent than the made-up ones, at an annual frequency.** Monthly calm spells last about 19 months on average,
+  and turbulent spells about 10 months, so a year often contains both. Next year is turbulent with probability 0.55 after a
+  turbulent year and 0.26 after a calm one (made up: 0.75 and 0.10), so this year's regime says much less about next year's.
+* **The equity returns in each regime are close to the made-up guesses**, but turbulent years are less volatile (20% rather than 28%),
+  unless the sample includes the Great Depression, which makes the turbulent regime much worse (-13% a year, 29% volatility), rarer and shorter.
+* **Bonds pay more in turbulent years** (a flight to quality in mean returns), but **the stock-bond correlation is positive in both regimes**,
+  not negative in turbulent years. The bottom panel shows why: the correlation changes with the decade, not the regime. It was positive from the
+  late 1960s to 1999, negative from 2000 to 2021, and positive again since 2022. Fit separately, the 1962-1999 regimes have correlations
+  of 0.33 (calm) and 0.25 (turbulent), and the 2000-2026 regimes -0.27 and -0.12. A 2-regime HMM driven by volatility can't capture eras
+  that last decades, and with 64 years of data there are only about three of them.
+* **Two regimes beat one, and a third doesn't buy much.** Out of sample (fit before 2000, forward algorithm over the whole sample,
+  score 2000 onward, as in finance_playground), the average log likelihood per month is 4.00 with 1 regime, 4.10 with 2 and 4.10 with 3.
+  BIC prefers 3, but the third regime is the unusually quiet bond market of 1963-65 (bond volatility of 1% a year), not a correlation regime.
+* **The annual conversion is approximate.** The likelihood is flat in the direction of more or less persistent regimes, so the
+  annual transition probabilities move by about 0.01-0.02 with the simulation's seed. An HMM fit directly to the 63 calendar years
+  finds no persistence at all (Pr(turbulent next year | turbulent) = 0.32, less than the long run share), but 63 observations can't
+  pin that down.
+
+### What changes in the lifecycle model?
+
+[consumption_portfolio_fitted.py](python/consumption_portfolio_fitted.py) solves the lifecycle model (no unemployment risk) with each HMM,
+and with an i.i.d. version of each (the same long run mean and covariance).
+
+![Equity share by age, made-up vs fitted](python/plots/portfolio_fitted_risky_share_by_age.png)
+
+![Lifecycles, made-up vs fitted](python/plots/portfolio_fitted_lifecycle.png)
+
+| | made up | fitted since 1962 | fitted since 1926, stocks only |
+|---|---|---|---|
+| **Bank and equities** | | | |
+| glide path starts, Pr(turbulent) = 0.1 / 0.5 / 0.9 | 56 / 51 / 45 | 58 / 56 / 53 | 55 / 51 / 46 |
+| equity share at 65, Pr(turbulent) = 0.1 / 0.5 / 0.9 | 0.46 / 0.22 / 0.11 | 0.56 / 0.43 / 0.31 | 0.41 / 0.24 / 0.13 |
+| equity share at 65, i.i.d. returns | 0.36 | 0.52 | 0.41 |
+| mean equity share, ages 45-54: HMM / i.i.d. | 0.94 / 0.98 | 1.00 / 1.00 | 0.96 / 0.99 |
+| mean equity share, ages 65-84: HMM / i.i.d. | 0.36 / 0.36 | 0.48 / 0.52 | 0.38 / 0.41 |
+| median wealth at 64 (initial incomes) | 17.9 | 18.7 | 19.9 |
+| **Bonds and equities** | | | |
+| glide path starts, Pr(turbulent) = 0.1 / 0.5 / 0.9 | 55 / 48 / 39 | 57 / 54 / 49 | |
+| equity share at 65, Pr(turbulent) = 0.1 / 0.5 / 0.9 | 0.47 / 0.27 / 0.18 | 0.57 / 0.44 / 0.33 | |
+| equity share at 65, i.i.d. returns | 0.37 | 0.51 | |
+| mean equity share, ages 45-54: HMM / i.i.d. | 0.88 / 0.95 | 0.98 / 1.00 | |
+| mean equity share, ages 65-84: HMM / i.i.d. | 0.40 / 0.37 | 0.49 / 0.51 | |
+| median wealth at 64 (initial incomes) | 17.1 | 18.1 | |
+
+(The glide path starts at the age after the last working age with 100% equities, with savings at the simulated median for each age.)
+
+* **Beliefs matter about half as much.** The gap between the glide paths of an agent who's fairly sure the market is calm
+  (Pr(turbulent) = 0.1) and one who's fairly sure it's turbulent (0.9) shrinks from 11 to 5 years with the bank, and from 16 to 8
+  years with bonds. With less persistent regimes, this year's regime says less about next year's returns, and the agent is rarely
+  confident about the regime anyway, because one year of returns doesn't separate a calm year from a turbulent one very well.
+  With the fitted bank market, Pr(turbulent) can't fall below about 0.13: even after a calm year, next year is turbulent with
+  probability 0.26, and the most calm-looking return only cuts the odds of turbulence by a factor of 0.42 (with bonds, their returns
+  are extra evidence, and beliefs can go a bit lower). Along simulated lifecycles the fitted beliefs are mostly between 0.1 and 0.4
+  (right panels), while the made-up HMM's are often below 0.1. In retirement, beliefs
+  still matter: 0.56 vs 0.31 equities with the bank (made up: 0.46 vs 0.11).
+* **More equities overall.** Fitted turbulent years are less volatile (20% rather than 28%) and the bank pays less (0.6% rather than 1%),
+  so the glide path starts later (56 rather than 51 with the bank, at Pr(turbulent) = 0.5), and retirees hold about half their savings
+  in equities rather than about a third.
+* **Unless the sample includes the Great Depression.** Fit to equities since 1926, the turbulent regime is rarer, but much worse, and
+  the lifecycle portfolio looks a lot like the made-up one: the glide paths at different beliefs are 9 years apart, and retirees
+  hold 0.38 equities. The answer depends on whether a 1930s-style crash is in the sample, which is one reason to take parameter
+  uncertainty seriously (see the next steps).
+* **Bonds or the bank barely matters with fitted parameters.** Fitted bonds pay more in turbulent years, but don't hedge
+  equities (the correlation is positive in both regimes), and the bonds and bank portfolios are within 0.02 of each other at 65.
+  With the made-up parameters, bonds hedged equities in turbulent years, and an agent who's fairly sure that the market is
+  turbulent held 0.18 rather than 0.11 equities.
+* **Regime switching still changes the portfolio more than saving.** Median wealth at 64 is 4% to 11% higher than with the made-up
+  HMM (fitted equities pay a bit more on average, and the agent holds more of them). Along
+  simulated lifecycles, the fitted HMM's agent holds slightly fewer equities in retirement than an agent who believes returns are
+  i.i.d. (0.48 vs 0.52), because their beliefs are rarely confidently calm; with the made-up HMM the two were about the same.
+
+**Caveats.** The agent knows the fitted parameters exactly; in reality they're uncertain (especially the persistence, see above), and an
+agent who learns them too is a harder problem. Bond returns are computed from yields. The bank's real rate is constant, while real T-bill returns
+varied with inflation. Unemployment risk (previous section) still uses the made-up HMM.
+
+Checks (`uv run pytest`): bond returns from yields (a par bond at an unchanged yield earns its coupon, and small yield changes match
+its duration), parsing the Ken French and FRED files, calendar-year returns only from complete years, the committed snapshot's
+coverage and moments; converting a monthly HMM whose regimes almost never switch within a year gives P<sup>12</sup>, 12 times the
+means and covariances; with one regime the out-of-sample log likelihood is the i.i.d. Gaussian's (as in finance_playground); the
+committed fitted parameters match a refit of the snapshot; and the fitted markets pay the real T-bill rate plus the fitted excess returns.
+
 ## Next steps
 
-* **Estimate the HMM** (with `hmm.fit_gaussian_hmm`) on real annual (or monthly, aggregated) stock and bond returns, rather than using made-up parameters.
-  Annual data gives few observations per regime, so the parameters will be uncertain; an agent who also learns the parameters is a harder problem.
+* **Parameter uncertainty.** The fitted HMM's persistence is uncertain, and including the Great Depression changes the answer.
+  A next step: refit the HMM to data simulated from the fitted one (a parametric bootstrap), re-solve the lifecycle model at a few
+  of the refits, and see how much the glide paths move. An agent who also learns the parameters is a harder problem.
+* **A stock-bond correlation regime.** In the data, the sign of the stock-bond correlation changes with the decade, not with the
+  volatility regime. Capturing that needs either more regimes (e.g. 4: calm or turbulent, times positive or negative correlation)
+  or a second, slower Markov chain for the correlation, and in both cases a belief over more than 2 regimes (see K > 2 regimes below).
+* **Calibrate unemployment risk to data.** For example, the unemployment rate (FRED's UNRATE, from 1948) in calm and turbulent
+  years, weighting each year by the fitted HMM's smoothed probability that it was turbulent. The annual time step makes unemployment
+  spells last at least a year, much longer than typical US spells, so the income lost per job loss is a better target than the duration.
 * **K > 2 regimes.** The code is written for K regimes (the belief grid has K - 1 dimensions), but has only been run with K ≤ 2.
   For K ≥ 3 the product grid over beliefs includes points off the simplex, and the grid grows quickly.
 * **Approximate policy iteration**, as in the model above, with the belief as a feature. Grid-based backward induction won't scale to many regimes or assets.
