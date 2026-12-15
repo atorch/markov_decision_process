@@ -3,7 +3,7 @@ import itertools
 import numpy as np
 import pytest
 
-from hmm import GaussianHMM, fit_gaussian_hmm, forward_backward, log_likelihood, stationary_distribution
+from hmm import GaussianHMM, em_step, fit_gaussian_hmm, forward_backward, log_likelihood, stationary_distribution
 
 
 def two_asset_hmm():
@@ -138,3 +138,28 @@ def test_em_recovers_simulated_parameters(seed):
     np.testing.assert_allclose(fit.means, hmm.means, atol=0.01)
     np.testing.assert_allclose(np.sqrt(np.diagonal(fit.covariances, axis1=1, axis2=2)),
                                np.sqrt(np.diagonal(hmm.covariances, axis1=1, axis2=2)), atol=0.01)
+
+
+def test_em_initial_distribution():
+
+    # By default, EM ties the initial distribution to the stationary distribution of the updated transition matrix
+    # (as in finance_playground#2); with initial="em" it's Baum-Welch's update, the smoothed probabilities of the first period
+    hmm = two_asset_hmm()
+    _, y = hmm.simulate(200, np.random.default_rng(8))
+    updated, _ = em_step(hmm, y)
+    np.testing.assert_allclose(updated.initial_distribution, stationary_distribution(updated.transition_matrix))
+    updated_em, _ = em_step(hmm, y, initial="em")
+    np.testing.assert_allclose(updated_em.initial_distribution, forward_backward(hmm, y)["smoothed"][0])
+    np.testing.assert_allclose(updated_em.transition_matrix, updated.transition_matrix)
+
+
+def test_fit_from_given_starting_points():
+
+    # EM can start from given HMMs instead of (or as well as) random ones
+    hmm = two_asset_hmm()
+    _, y = hmm.simulate(2000, np.random.default_rng(9))
+    fit = fit_gaussian_hmm(y, n_regimes=2, rng=np.random.default_rng(10), n_random_starts=0, initial_hmms=[hmm])
+    np.testing.assert_allclose(fit.transition_matrix, hmm.transition_matrix, atol=0.05)
+    np.testing.assert_allclose(fit.initial_distribution, stationary_distribution(fit.transition_matrix))
+    with pytest.raises(AssertionError):
+        fit_gaussian_hmm(y, n_regimes=2, rng=np.random.default_rng(10), n_random_starts=0)
